@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fiber Glow Lab — LED control</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+<style>
+  :root { --bg:#111214; --panel:#1b1d21; --line:#2c2f35; --txt:#e6e6e6; --dim:#8b9099; --acc:#ffb000; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  #state { color:var(--dim); font-size:13px; }
+  #state.on { color:#5fd38d; }
+  main { display:grid; grid-template-columns: 1fr 340px; gap:0; height:calc(100vh - 49px); }
+  #stage { position:relative; overflow:hidden; }
+  aside { border-left:1px solid var(--line); overflow-y:auto; padding:12px 14px; background:var(--panel); }
+  section { border-bottom:1px solid var(--line); padding:10px 0 14px; }
+  section:last-child { border-bottom:none; }
+  h2 { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--dim); margin:0 0 8px; font-weight:600; }
+  .row { display:flex; align-items:center; gap:8px; margin:6px 0; flex-wrap:wrap; }
+  .row label { min-width:62px; color:var(--dim); }
+  .row .val { width:42px; text-align:right; font-variant-numeric:tabular-nums; }
+  input[type=range] { flex:1; accent-color:var(--acc); }
+  input[type=color] { width:38px; height:28px; border:none; background:none; padding:0; cursor:pointer; }
+  input[type=number] { width:70px; background:#0e0f11; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
+  button, select { background:#272a30; color:var(--txt); border:1px solid #3a3e46; border-radius:6px; padding:6px 10px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--acc); }
+  button.primary { background:var(--acc); color:#111; border-color:var(--acc); font-weight:600; }
+  button.stop { background:#5a1f1f; border-color:#8a2b2b; }
+  .swatches { display:flex; gap:4px; }
+  .swatches span { width:20px; height:20px; border-radius:4px; cursor:pointer; border:1px solid #0006; }
+  #log { height:150px; overflow-y:auto; background:#0b0c0e; border:1px solid var(--line); border-radius:6px; padding:6px 8px;
+         font:12px/1.35 ui-monospace, Menlo, Consolas, monospace; color:#a9b1bb; white-space:pre-wrap; }
+  #cmd { flex:1; background:#0e0f11; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-family:ui-monospace, monospace; }
+  .hint { color:var(--dim); font-size:12px; }
+  #nosupport { display:none; color:#ff8a8a; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fiber Glow Lab</h1>
+  <button id="connect" class="primary">Connect serial</button>
+  <span id="state">not connected</span>
+  <span id="nosupport">Web Serial not available: open this page in Chrome or Edge.</span>
+</header>
+<main>
+  <div id="stage"></div>
+  <aside>
+    <section>
+      <h2>Side A — LED 1 · 2 · 3</h2>
+      <div class="row"><label>Color</label><input type="color" id="colA" value="#ff0000">
+        <div class="swatches" data-side="A"></div></div>
+      <div class="row"><label>Level</label><input type="range" id="priA" min="0" max="100" value="0"><span class="val" id="vA">0%</span></div>
+    </section>
+    <section>
+      <h2>Side B — LED 4 · 5 · 6</h2>
+      <div class="row"><label>Color</label><input type="color" id="colB" value="#0000ff">
+        <div class="swatches" data-side="B"></div></div>
+      <div class="row"><label>Level</label><input type="range" id="priB" min="0" max="100" value="0"><span class="val" id="vB">0%</span></div>
+      <div class="row"><label></label><label style="min-width:0"><input type="checkbox" id="link"> link both levels</label></div>
+    </section>
+    <section>
+      <h2>Sequences</h2>
+      <div class="row"><label>ms/step</label><input type="number" id="ms" value="1500" min="50" step="50">
+        <label style="min-width:0">step %</label><input type="number" id="step" value="10" min="1" max="100"></div>
+      <div class="row">
+        <button id="rampA">Ramp A</button><button id="rampB">Ramp B</button><button id="rampAB">Ramp A+B</button>
+      </div>
+      <div class="row"><button id="xfade">Crossfade A ↔ B</button><button id="stop" class="stop">Stop</button></div>
+      <p class="hint">Ramp uses the color of the chosen side (A+B uses color A). Crossfade takes A from 0 to 100% and B from 100 to 0.</p>
+    </section>
+    <section>
+      <h2>Audio</h2>
+      <div class="row"><button id="audioBtn">Start audio</button>
+        <select id="audioDev" style="flex:1;min-width:0"><option value="">default input</option></select></div>
+      <div class="row"><label>Mode</label>
+        <select id="audioMode" style="flex:1">
+          <option value="vu">Volume (VU)</option>
+          <option value="split">Bass on A, treble on B</option>
+          <option value="bands">Three bands, one per lane</option>
+          <option value="beat">Beat</option>
+        </select></div>
+      <div class="row"><label>Gain</label><input type="range" id="aGain" min="0" max="300" value="100"><span class="val" id="vGain">1.0×</span></div>
+      <div class="row"><label>Release</label><input type="range" id="aRel" min="1" max="100" value="25"><span class="val" id="vRel">25</span></div>
+      <div class="row"><label>Max level</label><input type="range" id="aMax" min="5" max="100" value="100"><span class="val" id="vMax">100%</span></div>
+      <div class="row"><label></label><label style="min-width:0"><input type="checkbox" id="aAgc" checked> auto level</label></div>
+      <div class="row"><label>Levels</label><canvas id="meter" width="230" height="40" style="flex:1;background:#0b0c0e;border-radius:6px"></canvas></div>
+      <p class="hint">Uses the side A and B colors. Three bands: lane 1 bass (color A), lane 2 mids (blend), lane 3 treble (color B). Beat: flash on both sides, alternating color A/B.</p>
+    </section>
+    <section>
+      <h2>General</h2>
+      <div class="row">
+        <button id="off">All off</button>
+        <label style="min-width:0"><input type="checkbox" id="gamma" checked> gamma</label>
+        <button id="status">Status</button>
+      </div>
+      <p class="hint">Click an LED in the drawing to light it alone with its side's color and slider level. Right-click to turn it off.</p>
+    </section>
+    <section>
+      <h2>Monitor</h2>
+      <div id="log"></div>
+      <div class="row"><input id="cmd" placeholder="any command, e.g. mix red 80 blue 30"><button id="send">Send</button></div>
+    </section>
+  </aside>
+</main>
+
+<script>
+// ---------------------------------------------------------------------------
+// State: mirrors the Arduino sketch (full color + % per LED)
+// LED 1..6 -> indices 0..5. Side A = 0,1,2   Side B = 5,4,3 (same lane order)
+const SIDE_A = [0, 1, 2], SIDE_B = [5, 4, 3];
+const leds = Array.from({ length: 6 }, () => ({ c: [0, 0, 0], p: 0 }));
+let gammaOn = true;
+let ui = {};
+
+// ---------------------------------------------------------------------------
+// Web Serial
+let port = null, writer = null, reading = false;
+const enc = new TextEncoder();
+let lastSent = {}, pending = {};
+
+async function connect() {
+  if (port) { await disconnect(); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    setState(true);
+    readLoop();
+  } catch (e) { logLine('! ' + e.message); port = null; }
+}
+
+async function disconnect() {
+  reading = false;
+  try { writer && writer.releaseLock(); } catch (e) {}
+  try { await port.close(); } catch (e) {}
+  port = null; writer = null; setState(false);
+}
+
+async function readLoop() {
+  reading = true;
+  const dec = new TextDecoder();
+  let buf = '';
+  while (port && port.readable && reading) {
+    const reader = port.readable.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.search(/\r?\n/)) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 1).replace(/^\n/, '');
+          if (line.trim()) onLine(line);
+        }
+      }
+    } catch (e) { logLine('! ' + e.message); break; }
+    finally { reader.releaseLock(); }
+  }
+  if (port) disconnect();
+}
+
+async function send(cmd) {
+  logLine('> ' + cmd);
+  if (!writer) return;
+  try { await writer.write(enc.encode(cmd + '\n')); } catch (e) { logLine('! ' + e.message); }
+}
+
+// sliders send at most one command every 70 ms per channel
+function sendThrottled(key, cmd) {
+  const now = performance.now();
+  if (!lastSent[key] || now - lastSent[key] > 70) {
+    lastSent[key] = now; clearTimeout(pending[key]); send(cmd);
+  } else {
+    clearTimeout(pending[key]);
+    pending[key] = setTimeout(() => { lastSent[key] = performance.now(); send(cmd); }, 70);
+  }
+}
+
+// lines from the sketch: update the drawing during ramp and crossfade
+let seq = null; // { type:'ramp'|'xfade', side, cA, cB }
+function onLine(line) {
+  logLine(line);
+  let m;
+  if (seq && seq.type === 'ramp' && (m = line.match(/^ramp (\d+)%/))) {
+    const p = +m[1];
+    for (const i of [0,1,2,3,4,5]) leds[i].p = 0;
+    if (seq.side !== 'b') SIDE_A.forEach(i => { leds[i].c = seq.cA; leds[i].p = p; });
+    if (seq.side !== 'a') SIDE_B.forEach(i => { leds[i].c = seq.side === 'b' ? seq.cB : seq.cA; leds[i].p = p; });
+    syncSliders();
+  } else if (seq && seq.type === 'xfade' && (m = line.match(/^A (\d+)%\s+B (\d+)%/))) {
+    SIDE_A.forEach(i => { leds[i].c = seq.cA; leds[i].p = +m[1]; });
+    SIDE_B.forEach(i => { leds[i].c = seq.cB; leds[i].p = +m[2]; });
+    syncSliders();
+  } else if (/^(done|stopped)/.test(line)) {
+    seq = null;
+  }
+}
+
+function setState(on) {
+  ui.state.textContent = on ? 'connected' : 'not connected';
+  ui.state.className = on ? 'on' : '';
+  ui.connect.textContent = on ? 'Disconnect' : 'Connect serial';
+}
+
+function logLine(t) {
+  const el = document.getElementById('log');
+  el.textContent += t + '\n';
+  if (el.textContent.length > 20000) el.textContent = el.textContent.slice(-15000);
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+const hexToRgb = h => [1, 3, 5].map(k => parseInt(h.substr(k, 2), 16));
+const rgbStr = c => c.join(',');
+const sideColor = s => hexToRgb(ui['col' + s].value);
+const sidePct = s => +ui['pri' + s].value;
+
+function applySide(s) {
+  const c = sideColor(s), p = sidePct(s);
+  (s === 'A' ? SIDE_A : SIDE_B).forEach(i => { leds[i].c = c; leds[i].p = p; });
+  document.getElementById('v' + s).textContent = p + '%';
+  sendThrottled('side' + s, `side ${s.toLowerCase()} ${rgbStr(c)} ${p}`);
+}
+
+function syncSliders() {
+  // during sequences the slider follows the actual level of the side's first LED
+  for (const [s, idx] of [['A', SIDE_A[0]], ['B', SIDE_B[0]]]) {
+    ui['pri' + s].value = leds[idx].p;
+    document.getElementById('v' + s).textContent = leds[idx].p + '%';
+  }
+}
+
+function seqParams() {
+  return [Math.max(50, +ui.ms.value || 1500), Math.min(100, Math.max(1, +ui.step.value || 10))];
+}
+
+function initUI() {
+  ui = Object.fromEntries(['connect','state','colA','colB','priA','priB','link','ms','step','gamma']
+        .map(id => [id, document.getElementById(id)]));
+  if (!('serial' in navigator)) {
+    document.getElementById('nosupport').style.display = 'inline';
+    ui.connect.disabled = true;
+  }
+  ui.connect.onclick = connect;
+
+  const SW = ['#ff0000','#00ff00','#0000ff','#ffffff','#ffb400','#00ffff','#ff00ff','#ff4600'];
+  document.querySelectorAll('.swatches').forEach(box => {
+    const s = box.dataset.side;
+    SW.forEach(h => {
+      const sp = document.createElement('span'); sp.style.background = h;
+      sp.onclick = () => { ui['col' + s].value = h; applySide(s); };
+      box.appendChild(sp);
+    });
+  });
+
+  for (const s of ['A', 'B']) {
+    ui['col' + s].oninput = () => applySide(s);
+    ui['pri' + s].oninput = () => {
+      applySide(s);
+      if (ui.link.checked) {
+        const o = s === 'A' ? 'B' : 'A';
+        ui['pri' + o].value = ui['pri' + s].value; applySide(o);
+      }
+    };
+  }
+
+  const ramp = side => {
+    const [ms, st] = seqParams();
+    const cA = sideColor('A'), cB = sideColor('B');
+    const c = side === 'b' ? cB : cA;
+    seq = { type: 'ramp', side, cA, cB };
+    send(`ramp ${rgbStr(c)} ${side === 'x' ? 'both' : side} ${ms} ${st}`);
+  };
+  document.getElementById('rampA').onclick = () => ramp('a');
+  document.getElementById('rampB').onclick = () => ramp('b');
+  document.getElementById('rampAB').onclick = () => ramp('x');
+  document.getElementById('xfade').onclick = () => {
+    const [ms, st] = seqParams();
+    seq = { type: 'xfade', cA: sideColor('A'), cB: sideColor('B') };
+    send(`xfade ${rgbStr(seq.cA)} ${rgbStr(seq.cB)} ${ms} ${st}`);
+  };
+  document.getElementById('stop').onclick = () => send('x');
+  document.getElementById('off').onclick = () => {
+    leds.forEach(l => l.p = 0); ui.priA.value = ui.priB.value = 0; syncSliders(); send('off');
+  };
+  document.getElementById('status').onclick = () => send('status');
+  ui.gamma.onchange = () => { gammaOn = ui.gamma.checked; send('gamma ' + (gammaOn ? 'on' : 'off')); };
+
+  const cmd = document.getElementById('cmd');
+  const sendCmd = () => { if (cmd.value.trim()) { send(cmd.value.trim()); cmd.value = ''; } };
+  document.getElementById('send').onclick = sendCmd;
+  cmd.onkeydown = e => { if (e.key === 'Enter') sendCmd(); };
+}
+
+
+// ---------------------------------------------------------------------------
+// Audio: microphone or line input -> analyser -> LEDs (fast "f" command)
+const audio = { on: false, ctx: null, an: null, stream: null, freq: null, time: null,
+  s: { vol: 0, low: 0, mid: 0, high: 0 }, peak: { vol: .05, low: .05, mid: .05, high: .05 },
+  beat: { env: 0, avg: 0, last: 0, alt: false }, lastFrame: '', lastSend: 0, busy: false };
+
+async function audioStart() {
+  try {
+    const dev = document.getElementById('audioDev').value;
+    audio.stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      deviceId: dev ? { exact: dev } : undefined,
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    audio.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = audio.ctx.createMediaStreamSource(audio.stream);
+    audio.an = audio.ctx.createAnalyser();
+    audio.an.fftSize = 2048; audio.an.smoothingTimeConstant = 0.5;
+    src.connect(audio.an);
+    audio.freq = new Uint8Array(audio.an.frequencyBinCount);
+    audio.time = new Float32Array(audio.an.fftSize);
+    audio.on = true;
+    document.getElementById('audioBtn').textContent = 'Stop audio';
+    logLine('audio on: ' + (audio.stream.getAudioTracks()[0].label || 'input'));
+    listDevices();
+  } catch (e) { logLine('! audio: ' + e.message); }
+}
+
+function audioStop() {
+  audio.on = false;
+  audio.stream && audio.stream.getTracks().forEach(t => t.stop());
+  audio.ctx && audio.ctx.close();
+  document.getElementById('audioBtn').textContent = 'Start audio';
+  // go back to the slider state
+  applySide('A'); applySide('B');
+}
+
+async function listDevices() {
+  const sel = document.getElementById('audioDev'), cur = sel.value;
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  sel.innerHTML = '<option value="">default input</option>' +
+    devs.map(d => `<option value="${d.deviceId}">${(d.label || 'input').replace(/</g, '')}</option>`).join('');
+  sel.value = cur;
+}
+
+function bandAvg(f0, f1) {
+  const hz = audio.ctx.sampleRate / audio.an.fftSize;
+  const i0 = Math.max(1, Math.floor(f0 / hz)), i1 = Math.min(audio.freq.length - 1, Math.ceil(f1 / hz));
+  let s = 0; for (let i = i0; i <= i1; i++) s += audio.freq[i];
+  return s / ((i1 - i0 + 1) * 255);
+}
+
+function audioStep() {
+  if (!audio.on) return;
+  audio.an.getByteFrequencyData(audio.freq);
+  audio.an.getFloatTimeDomainData(audio.time);
+  let rms = 0; for (const v of audio.time) rms += v * v;
+  const raw = { vol: Math.sqrt(rms / audio.time.length) * 3, low: bandAvg(30, 150),
+                mid: bandAvg(150, 2000), high: bandAvg(2000, 9000) };
+  const gain = +document.getElementById('aGain').value / 100;
+  const rel = +document.getElementById('aRel').value / 100;
+  const agc = document.getElementById('aAgc').checked;
+  for (const k in raw) {
+    let x = raw[k] * gain;
+    if (agc) { audio.peak[k] = Math.max(x, audio.peak[k] * 0.997, 0.02); x = x / audio.peak[k]; }
+    x = Math.min(1, x);
+    const s = audio.s[k];
+    audio.s[k] = x > s ? s + (x - s) * 0.7 : s + (x - s) * rel;   // fast attack, adjustable release
+  }
+  const maxP = +document.getElementById('aMax').value;
+  const cA = sideColor('A'), cB = sideColor('B');
+  const mixC = cA.map((v, j) => Math.round((v + cB[j]) / 2));
+  const P = x => Math.round(Math.min(1, x) * maxP);
+  const mode = document.getElementById('audioMode').value;
+  const setL = (idx, c, p) => { leds[idx].c = c; leds[idx].p = p; };
+
+  if (mode === 'vu') {
+    const p = P(audio.s.vol);
+    SIDE_A.forEach(i => setL(i, cA, p)); SIDE_B.forEach(i => setL(i, cB, p));
+  } else if (mode === 'split') {
+    SIDE_A.forEach(i => setL(i, cA, P(audio.s.low))); SIDE_B.forEach(i => setL(i, cB, P(audio.s.high)));
+  } else if (mode === 'bands') {
+    const lanes = [[cA, audio.s.low], [mixC, audio.s.mid], [cB, audio.s.high]];
+    lanes.forEach(([c, x], k) => { setL(SIDE_A[k], c, P(x)); setL(SIDE_B[k], c, P(x)); });
+  } else {
+    // beat: bass energy above its recent average
+    const b = audio.beat, e = raw.low * gain, now = performance.now();
+    b.avg = b.avg * 0.96 + e * 0.04;
+    if (e > b.avg * 1.45 && e > 0.08 && now - b.last > 140) { b.env = 1; b.last = now; b.alt = !b.alt; }
+    else b.env *= 1 - Math.max(0.02, rel * 0.4);
+    const c = b.alt ? cA : cB, p = P(b.env);
+    for (let i = 0; i < 6; i++) setL(i, c, p);
+  }
+  syncSliders();
+  sendFrame();
+  drawMeter(raw);
+}
+
+// send the frame only if it changed, at most every 22 ms, never two writes at once
+async function sendFrame() {
+  const now = performance.now();
+  if (!writer || audio.busy || now - audio.lastSend < 22) return;
+  const hex = leds.map(l => emitted(l).map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('')).join('');
+  if (hex === audio.lastFrame) return;
+  audio.busy = true; audio.lastSend = now; audio.lastFrame = hex;
+  try { await writer.write(enc.encode('f' + hex + '\n')); } catch (e) { logLine('! ' + e.message); }
+  audio.busy = false;
+}
+
+function drawMeter(raw) {
+  const cv = document.getElementById('meter'), g = cv.getContext('2d');
+  const w = cv.width, h = cv.height, keys = ['vol', 'low', 'mid', 'high'], names = ['vol', 'bass', 'mid', 'treble'];
+  g.clearRect(0, 0, w, h);
+  keys.forEach((k, i) => {
+    const bw = w / 4 - 6, x = i * (w / 4) + 3, v = audio.s[k];
+    g.fillStyle = '#2c2f35'; g.fillRect(x, 4, bw, h - 18);
+    g.fillStyle = '#ffb000'; g.fillRect(x, 4 + (h - 18) * (1 - v), bw, (h - 18) * v);
+    g.fillStyle = '#8b9099'; g.font = '10px system-ui'; g.fillText(names[i], x, h - 3);
+  });
+}
+
+function initAudioUI() {
+  document.getElementById('audioBtn').onclick = () => audio.on ? audioStop() : audioStart();
+  document.getElementById('audioDev').onchange = () => { if (audio.on) { audioStop(); audioStart(); } };
+  const bind = (id, out, fmt) => { const el = document.getElementById(id);
+    const upd = () => document.getElementById(out).textContent = fmt(+el.value); el.oninput = upd; upd(); };
+  bind('aGain', 'vGain', v => (v / 100).toFixed(1) + '×');
+  bind('aRel', 'vRel', v => v);
+  bind('aMax', 'vMax', v => v + '%');
+  if (!navigator.mediaDevices) document.getElementById('audioBtn').disabled = true;
+}
+
+// ---------------------------------------------------------------------------
+// p5 drawing: bench seen from above, LEDs at the ends, light simulation
+let geo = {};
+const LANE_NAMES = ['lane 1', 'lane 2', 'lane 3'];
+
+function setup() {
+  initUI();
+  initAudioUI();
+  const st = document.getElementById('stage');
+  createCanvas(st.clientWidth, st.clientHeight).parent(st);
+  pixelDensity(Math.min(2, window.devicePixelRatio || 1));
+  textFont('system-ui');
+  layout();
+  document.querySelector('canvas').addEventListener('contextmenu', e => e.preventDefault());
+}
+
+function windowResized() {
+  const st = document.getElementById('stage');
+  resizeCanvas(st.clientWidth, st.clientHeight); layout();
+}
+
+function layout() {
+  const m = 70;
+  geo.x0 = m + 30; geo.x1 = width - m - 30;
+  geo.top = height * 0.18; geo.gap = Math.min(150, (height * 0.64) / 3);
+  geo.ledR = Math.min(26, geo.gap * 0.22);
+}
+
+// color emitted by an LED (same gamma as the sketch, for consistency)
+function emitted(l) {
+  return l.c.map(v => {
+    let x = (v / 255) * (l.p / 100);
+    if (gammaOn) x = Math.pow(x, 2.2);
+    return x;
+  });
+}
+
+// perceived light: remap so low values are still visible on screen
+const toScreen = x => 255 * Math.pow(Math.min(1, x), 1 / 2.2);
+
+function draw() {
+  audioStep();
+  background(17, 18, 20);
+  const { x0, x1, top, gap, ledR } = geo;
+
+  noStroke(); fill(139, 144, 153); textSize(13); textAlign(CENTER);
+  text('SIDE A', x0, top - ledR - 26); text('SIDE B', x1, top - ledR - 26);
+
+  for (let k = 0; k < 3; k++) {
+    const y = top + k * gap + gap / 2 - gap / 2 + ledR;
+    const a = leds[SIDE_A[k]], b = leds[SIDE_B[k]];
+    const ea = emitted(a), eb = emitted(b);
+
+    // fiber: each end fades along the length, the two contributions add up
+    const fx0 = x0 + ledR + 6, fx1 = x1 - ledR - 6, N = 120, att = 2.2;
+    for (let i = 0; i < N; i++) {
+      const t = i / (N - 1);
+      const wa = Math.exp(-att * t), wb = Math.exp(-att * (1 - t));
+      const c = [0, 1, 2].map(j => toScreen(ea[j] * wa + eb[j] * wb));
+      const xx = lerp(fx0, fx1, t), w = (fx1 - fx0) / N + 1;
+      fill(c[0], c[1], c[2], 60); rect(xx, y - 9, w, 18);    // glow
+      fill(Math.max(40, c[0]), Math.max(40, c[1]), Math.max(40, c[2])); rect(xx, y - 3, w, 6);
+    }
+
+    drawLed(x0, y, a, SIDE_A[k] + 1, ledR);
+    drawLed(x1, y, b, SIDE_B[k] + 1, ledR);
+    fill(139, 144, 153); textSize(12); textAlign(CENTER);
+    text(`${LANE_NAMES[k]}  ·  ${SIDE_A[k] + 1} ↔ ${SIDE_B[k] + 1}`, (x0 + x1) / 2, y - 18);
+  }
+
+  fill(110, 115, 124); textSize(11); textAlign(LEFT);
+  text('Rough simulation: exponential fade from both ends, colors added.', 16, height - 16);
+}
+
+function drawLed(x, y, l, n, r) {
+  const e = emitted(l), c = e.map(toScreen);
+  const lum = Math.max(...e);
+  if (lum > 0.001) { fill(c[0], c[1], c[2], 70); circle(x, y, r * 2 + 18 * Math.sqrt(lum) + 6); }
+  stroke(60); strokeWeight(2); fill(Math.max(30, c[0]), Math.max(30, c[1]), Math.max(30, c[2]));
+  rectMode(CENTER); rect(x, y, r * 1.6, r * 1.6, 4); rectMode(CORNER); noStroke();
+  fill(lum > 0.5 ? 20 : 230); textSize(13); textAlign(CENTER, CENTER); text(n, x, y);
+  fill(139, 144, 153); textSize(11); textAlign(CENTER, TOP); text(l.p + '%', x, y + r + 6);
+  textAlign(CENTER, BASELINE);
+}
+
+function mousePressed() {
+  const { x0, x1, top, gap, ledR } = geo;
+  for (let k = 0; k < 3; k++) {
+    const y = top + k * gap + ledR;
+    for (const [x, idx, s] of [[x0, SIDE_A[k], 'A'], [x1, SIDE_B[k], 'B']]) {
+      if (dist(mouseX, mouseY, x, y) < ledR * 1.2) {
+        const l = leds[idx];
+        if (mouseButton === RIGHT) { l.p = 0; send(`led ${idx + 1} off 0`); }
+        else { l.c = sideColor(s); l.p = sidePct(s) || 100; send(`led ${idx + 1} ${rgbStr(l.c)} ${l.p}`); }
+        return false;
+      }
+    }
+  }
+}
+</script>
+</body>
+</html>
